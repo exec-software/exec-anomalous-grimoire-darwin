@@ -1,0 +1,62 @@
+# Anomalous Darwin runtime
+
+This pre-alpha dimension implements a small part of the x86-64 Darwin C
+interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
+A separately assembled program calls three functions in a static archive.
+Its only output is the ten bytes `anomalous\n` after a deliberate failure.
+
+| C interface | External symbol | Behavior exercised by the caller |
+| --- | --- | --- |
+| `write` | `_write` | Descriptor -1 returns -1 and sets errno to EBADF (9). Descriptor 1 returns 10 and leaves errno at 9. |
+| `__error` | `___error` | Returns the same pointer to a four-byte errno slot before and after both writes. |
+| `_exit` | `__exit` | Requests exit with status zero. A return stops the test. |
+
+## Boundary
+
+The application in `caller.S` has no syscall instructions. The bindings
+in `x86_64.S` issue Darwin traps and capture carry before tail-calling
+the Ny function in `reply.ny`. Ny translates the register reply into a
+signed 64-bit result and stores a 32-bit error on failure. Anomalous
+dispatches those traps to a separate Ny service.
+
+The caller reserves the top 32 bytes of its private, zeroed stack.
+The link assigns the word 16 bytes below the initial stack pointer to
+errno. This arrangement supports one thread in one fixed image. The
+fixture checks an adjacent guard word and traps on a wrong result.
+Thread-local storage, dynamic linking, general file descriptors,
+Objective-C, Swift and application frameworks remain outside this release.
+
+## Build and verify
+
+Use x86-64 Linux, GNU Make, GNU binutils, coreutils and the NIL tools.
+Use the Anomalous vessel SDK's `nilcompiler` and an LLVM-enabled
+[`nilassembler` with freestanding exports](https://github.com/exec-software/exec-nilf-assembler/commit/deb3527d36ca52a715a7e81821423d6829b0754b).
+The qualified build uses LLVM 18.1.3. Set the tools by absolute path
+or place both commands on PATH.
+
+```sh
+make check NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
+```
+
+`make library` builds `target/libanomalous_darwin.a`. The archive contains
+ELF relocatable objects for the internal static linker. `make all` adds the
+caller and emits the resolved RX bytes in `target/payload.bin`. The parent
+constructs the Mach-O header and enters it through `LC_UNIXTHREAD`.
+Do not run the link intermediate as a Linux program.
+
+`make check` checks the imported and exported symbols, pins the resolved
+bytes and runs a Linux harness linked only to the Ny function. It checks
+a successful result above 4 GiB, failure, retry and both adjacent words.
+For the end-to-end test, use the matching Anomalous checkout with this
+project pinned at `grimoire/darwin`. Set `ANOMALOUS_DARWIN_NILASSEMBLER`
+to the export-capable tool and run `./djinn run -- darwin-runtime-smoke`
+from the parent root.
+
+## Interface references
+
+This independent MIT implementation uses published
+[write](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/write.2.html)
+and [_exit](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/_exit.2.html)
+behavior, the Darwin [errno interface](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/errno.h)
+and the register contract recorded in Anomalous ADR 0267. The build uses
+no Apple SDK, runtime binaries, shared cache or implementation source.
