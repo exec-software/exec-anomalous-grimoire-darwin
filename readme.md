@@ -2,7 +2,8 @@
 
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
-A separately assembled program calls three functions in a static archive.
+An assembly caller and a freestanding C11 caller each use three functions
+in a static archive.
 Its only output is the ten bytes `anomalous\n` after a deliberate failure.
 
 | C interface | External symbol | Behavior exercised by the caller |
@@ -13,7 +14,7 @@ Its only output is the ten bytes `anomalous\n` after a deliberate failure.
 
 ## Boundary
 
-The application in `caller.S` has no syscall instructions. The bindings
+The assembly application in `caller.S` has no syscall instructions. The bindings
 in `x86_64.S` issue Darwin traps and capture carry before tail-calling
 the Ny function in `reply.ny`. Ny translates the register reply into a
 signed 64-bit result and stores a 32-bit error on failure. Anomalous
@@ -55,11 +56,40 @@ project pinned at `grimoire/darwin`. Set `ANOMALOUS_DARWIN_NILASSEMBLER`
 to the export-capable tool and run `./djinn run -- darwin-runtime-smoke`
 from the parent root.
 
+## Mach-O archive and C consumer
+
+The opt-in Mach-O build uses the same Ny function and instruction bodies
+as the ELF archive above. NIL emits a Darwin object with the target's
+external symbol prefix. The Mach-O bindings name the fixed stack word
+locally, so the link needs no runtime relocation. `c_start.S` reserves
+the stack space, sets a guard and calls the Dimension kit's C11 consumer.
+A returning consumer indicates failure.
+
+Install LLVM 18.1.3 including Clang, LLD, llvm-ar, llvm-nm and llvm-objdump.
+Set `LLVM_BIN` if their directory differs from `/usr/lib/llvm-18/bin`.
+Use an assembler with Mach-O freestanding exports and the pinned
+Anomalous guest compiler. Build against the [Dimension kit inputs](https://github.com/exec-software/exec-anomalous-dimension/tree/fa3b8a3516798589b028517a5456bce19b7d67cb/code)
+from that revision.
+
+```sh
+export ANOMALOUS_DARWIN_DIMENSION=/absolute/path/to/exec-anomalous-dimension
+make check-c OUT=target/c NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
+```
+
+`make macho-library` builds `libanomalous_darwin_macho.a` independently
+of the kit. `make check-c` also verifies the header, C source, compiled
+consumer, archive symbols and final link. It requires exactly three
+imports in the client and no unresolved imports in the result.
+`linked.macho` is a private LLD intermediate. Anomalous preserves the
+addresses of its two resolved sections and supplies its own static
+thread header. Use `./djinn run -- darwin-c-smoke` in the matching
+parent checkout to run that image. No dynamic loader runs in the guest.
+
 ## Interface references
 
 This independent MIT implementation uses published
 [write](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/write.2.html)
 and [_exit](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/_exit.2.html)
 behavior, the Darwin [errno interface](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/errno.h)
-and the register contract recorded in Anomalous ADR 0267. The build uses
+and the register contract recorded in Anomalous ADR 0273. The build uses
 no Apple SDK, runtime binaries, shared cache or implementation source.

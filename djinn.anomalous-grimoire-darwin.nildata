@@ -2,13 +2,14 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "anomalous-grimoire-darwin"
-  version is "v1-rc.2"
+  version is "v1-rc.3"
   build is an object
     driver is "project-unit"
     licenseFile is "license"
     versionFile is "version"
     packageFiles is an array
       item is "Makefile"
+      item is "c_start.S"
       item is "caller.S"
       item is "fixture.ld"
       item is "readme.md"
