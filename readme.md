@@ -30,16 +30,19 @@ Objective-C, Swift and application frameworks remain outside this release.
 
 Use x86-64 Linux, GNU Make, GNU binutils, coreutils and the NIL tools.
 Use the Anomalous vessel SDK's `nilcompiler` and an LLVM-enabled
-[`nilassembler` with freestanding exports](https://github.com/exec-software/exec-nilf-assembler/commit/deb3527d36ca52a715a7e81821423d6829b0754b).
-The qualified build uses LLVM 18.1.3. Set the tools by absolute path
+[`nilassembler` with freestanding exports](https://github.com/exec-software/exec-nilf/blob/4be8eb5e6a2621c97211e92e3691c37daef4379a/docs/design/NIL-0236-freestanding-export.md).
+Build the assembler from NIL Framework revision
+`4be8eb5e6a2621c97211e92e3691c37daef4379a` with its pinned compiler
+backend and LLVM 18.1.3. Set the tools by absolute path
 or place both commands on PATH.
 
 ```sh
 make check NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
 ```
 
-`make library` builds `target/libanomalous_darwin.a`. The archive contains
-ELF relocatable objects for the internal static linker. `make all` adds the
+`make library` builds `target/libanomalous_darwin.a`. The only external data symbol is
+`exec_anomalous_darwin_errno_slot`. The archive contains ELF relocatable
+objects for the internal static linker. `make all` adds the
 caller and emits the resolved RX bytes in `target/payload.bin`. The parent
 constructs the Mach-O header and enters it through `LC_UNIXTHREAD`.
 Do not run the link intermediate as a Linux program.

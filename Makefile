@@ -23,6 +23,9 @@ library:
 	$(AR) rcsD "$(OUT)/libanomalous_darwin.a" "$(OUT)/x86_64.o" "$(OUT)/reply.o"
 
 check: all
+	$(LD) -r --whole-archive "$(OUT)/libanomalous_darwin.a" --no-whole-archive -o "$(OUT)/members.o"
+	test "$$(nm -g --defined-only -P "$(OUT)/members.o" | cut -d' ' -f1 | LC_ALL=C sort | paste -sd,)" = "___error,__exit,_write,$(export_name)"
+	test "$$(nm -u -P "$(OUT)/members.o" | cut -d' ' -f1)" = "exec_anomalous_darwin_errno_slot"
 	test "$$(nm -u -P "$(OUT)/caller.o" | cut -d' ' -f1 | LC_ALL=C sort | paste -sd,)" = "___error,__exit,_write"
 	test "$$(nm -g --defined-only -P "$(OUT)/reply.o" | cut -d' ' -f1)" = "$(export_name)"
 	test -z "$$(nm -u "$(OUT)/fixture.elf")"
