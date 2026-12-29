@@ -2,10 +2,12 @@
 
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
-The freestanding C11 client can link to a static archive or import three
-functions from one or two Mach-O dynamic libraries. An assembly client
-also exercises the static archive. Each program writes the ten bytes
-`anomalous\n` after a deliberate failure.
+Freestanding C11 clients can link to an archive or use Mach-O dynamic
+libraries. The original C client and the assembly test write
+`anomalous\n` after a deliberate failure. A second C client writes
+`relocated\n` with only one direct dependency. The loader must discover
+the second library through the first. Developers can also
+[link a separate object](#link-a-separate-c-object).
 
 | C interface | External symbol | Behavior exercised by the caller |
 | --- | --- | --- |
@@ -123,7 +125,7 @@ and library.
 
 ## Two libraries and ordered startup
 
-Use the same kit and LLVM tools in a separate output directory. The two
+Use the same kit and LLVM tools in a separate output directory. The
 dynamic builds share filenames. Run them in separate Make invocations.
 
 ```sh
@@ -154,7 +156,80 @@ address before reading it. An invalid pointer, marker or order traps.
 the rebase and both initializer offsets with LLVM tools. To run the guest,
 use `./djinn run -- darwin-startup-smoke` in the matching Anomalous
 checkout with the same environment as the single-library test. The second
-library and register contract are private to this fixture.
+library and register contract are private to the startup and discovery tests.
+
+## Dependency discovery
+
+Use the [Dimension kit](https://github.com/exec-software/exec-anomalous-dimension/tree/codex/darwin-discovery/code)
+containing `tests/darwin_discovery.c`. The earlier three-import client
+remains in `tests/darwin.c`. Use a separate directory for each build.
+
+```sh
+export ANOMALOUS_DARWIN_DIMENSION=/absolute/path/to/exec-anomalous-dimension
+make check-discovery OUT=target/discovery NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
+```
+
+The discovery client imports only `_write` and `__exit`. Its executable
+has a single `LC_LOAD_DYLIB` for `@rpath/libanomalous_darwin.dylib`.
+The bindings library still imports the Ny result function from
+`@rpath/libanomalous_reply.dylib`. Both libraries retain the same
+bytes as the three-import startup test. The build checks the public
+header, C source, object, complete images, direct dependencies,
+exports, chained pointers and initializer offsets.
+
+The executable uses the same entry shim. Its entry offset is 960.
+It checks the two signed results and leaves errno verification to the
+guest. Run `./djinn run -- darwin-discovery-smoke` in the matching
+Anomalous checkout to test both programs at different placements.
+
+## Link a separate C object
+
+The `link-client` target accepts an independently compiled x86-64
+Darwin object that defines `darwin_consumer`. Its imports must be
+`write` and `_exit`, optionally with `__error`. LLD drops the direct
+dependency on reply when the object does not reference `__error`.
+The producer verifies both runtime libraries without pinning a client
+digest. The guest separately validates the Mach-O layout and startup
+contract. A successful link alone does not imply guest compatibility.
+
+The current guest test expects one failed write on descriptor -1,
+a retry on descriptor 1 using the same ten-byte static buffer, and
+`_exit(0)`. Save this example as `client.c` in your working directory.
+
+```c
+#include <interop/darwin/open.h>
+
+int darwin_consumer(void) {
+    static const char text[] = "third pie\n";
+    if (write(-1, text, 10) != -1 || *__error() != 9) {
+        return 1;
+    }
+    if (write(1, text, 10) != 10 || *__error() != 9) {
+        return 2;
+    }
+    _exit(0);
+}
+```
+
+Set `NILCOMPILER`, `NILASSEMBLER` and `ANOMALOUS_DARWIN_DIMENSION` as
+above. Set `DARWIN_RUNTIME` to this source directory. The kit is
+required to compile the example. Linking the object uses only this
+runtime and the build tools.
+
+```sh
+export LLVM_BIN=/usr/lib/llvm-18/bin
+"$LLVM_BIN/clang" --target=x86_64-apple-macos11 -ffreestanding -nostdinc \
+    -I"$ANOMALOUS_DARWIN_DIMENSION/code" -fno-stack-protector \
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -mno-red-zone \
+    -Os -fno-omit-frame-pointer -std=c11 -Wall -Wextra -Werror -c client.c -o client.o
+make -C "$DARWIN_RUNTIME" link-client CLIENT_OBJECT="$PWD/client.o" OUT="$PWD/client-build"
+```
+
+Run `./djinn run -- darwin-discovery-run /absolute/path/to/client-build/consumer.macho`
+from the matching Anomalous root with its fixture SDK, assembler and
+Dimension environment configured. This example writes `third pie\n`.
+Arbitrary Mach-O layouts and general process startup remain outside
+the test.
 
 ## Interface references
 
