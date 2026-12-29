@@ -3,7 +3,7 @@
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
 The freestanding C11 client can link to a static archive or import three
-functions from a separate Mach-O dynamic library. An assembly client
+functions from one or two Mach-O dynamic libraries. An assembly client
 also exercises the static archive. Each program writes the ten bytes
 `anomalous\n` after a deliberate failure.
 
@@ -120,6 +120,41 @@ With the matching Anomalous checkout and its pinned guest SDK, export
 the static C image. Run `./djinn run -- darwin-dynamic-smoke` from that
 checkout to exercise the guest. The proof covers only this paired client
 and library.
+
+## Two libraries and ordered startup
+
+Use the same kit and LLVM tools in a separate output directory. The two
+dynamic builds share filenames. Run them in separate Make invocations.
+
+```sh
+export ANOMALOUS_DARWIN_DIMENSION=/absolute/path/to/exec-anomalous-dimension
+make check-startup OUT=target/startup NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
+```
+
+`make startup-link` links the unchanged C object with the entry routine
+in `startup.S` and pins all three files. The client loads the bindings
+first and the reply library second. The bindings also depend on the
+reply library, so the reply initializer must run first and only once.
+
+| File | Link contract |
+| --- | --- |
+| `consumer.macho` | `LC_MAIN` entry offset 1016. Imports `_write` and `__exit` from the bindings and `___error` from the reply library. |
+| `libanomalous_darwin.dylib` | Exports `_write` and `__exit`. After a write trap it jumps through a stub to the Ny result function in the reply library. |
+| `libanomalous_reply.dylib` | Exports `___error` and the Ny result function. Its initializer uses a rebased pointer in `__DATA_CONST,__const` to read a constant in `__TEXT`. |
+
+LLD converts both `__mod_init_func` entries into `__init_offsets`.
+The Anomalous startup contract passes the resolved reply and bindings
+initializer addresses in R12 and R13 respectively. The shim calls them
+in that order and clears both registers before calling C. Each initializer
+checks and advances a marker eight bytes below the initial stack pointer.
+The reply initializer also compares its rebased pointer with the expected
+address before reading it. An invalid pointer, marker or order traps.
+
+`make check-startup` checks dependency order, exports, four chained binds,
+the rebase and both initializer offsets with LLVM tools. To run the guest,
+use `./djinn run -- darwin-startup-smoke` in the matching Anomalous
+checkout with the same environment as the single-library test. The second
+library and register contract are private to this fixture.
 
 ## Interface references
 

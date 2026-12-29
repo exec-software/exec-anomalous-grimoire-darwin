@@ -43,19 +43,21 @@ kit_code := $(ANOMALOUS_DARWIN_DIMENSION)/code
 clang_darwin = "$(LLVM_BIN)/clang" --target=$(darwin_target)
 check_digest = printf '%s  %s\n' '$(1)' "$(2)" | sha256sum -c -
 
-.PHONY: macho-objects macho-library c-objects c-link check-c
-macho-objects:
+.PHONY: macho-reply macho-objects macho-library consumer-object c-objects c-link check-c
+macho-reply:
 	mkdir -p "$(OUT)"
 	"$(NILCOMPILER)" --unmanaged --no-stdlib --no-bundle -o "$(OUT)/reply.nil" reply.ny
 	"$(NILASSEMBLER)" --unmanaged --freestanding --no-red-zone --code-model large \
 	    --target $(darwin_target) --export "$(export_name)" -o "$(OUT)/reply.o" "$(OUT)/reply.nil"
+
+macho-objects: macho-reply
 	$(clang_darwin) -Wa,-defsym,darwin_macho=1 -c x86_64.S -o "$(OUT)/bindings.o"
 
 macho-library: macho-objects
 	$(RM) "$(OUT)/libanomalous_darwin_macho.a"
 	"$(LLVM_BIN)/llvm-ar" rcsD "$(OUT)/libanomalous_darwin_macho.a" "$(OUT)/bindings.o" "$(OUT)/reply.o"
 
-c-objects: macho-objects
+consumer-object: macho-reply
 	@test -n "$(ANOMALOUS_DARWIN_DIMENSION)" || { echo "Set ANOMALOUS_DARWIN_DIMENSION to the Dimension kit root" >&2; exit 1; }
 	$(call check_digest,4eef41a9c406656da71d504a502eacfb6cb3f69f46bc07bfb9aec1bf638830fa,$(kit_code)/interop/darwin/open.h)
 	$(call check_digest,0ce5243dcd80984508270b4191955f27c6796a11412c946c006ec93770f3bc17,$(kit_code)/tests/darwin.c)
@@ -63,6 +65,8 @@ c-objects: macho-objects
 	    -fno-unwind-tables -fno-asynchronous-unwind-tables -mno-red-zone -Os \
 	    -fno-omit-frame-pointer -std=c11 -Wall -Wextra -Werror -c "$(kit_code)/tests/darwin.c" -o "$(OUT)/consumer.o"
 	$(call check_digest,ce7dd9a0fd4841c23f4f9c88e92a5a0169fa64450cb576f0894ff7accf66351f,$(OUT)/consumer.o)
+
+c-objects: consumer-object macho-objects
 	$(clang_darwin) -c c_start.S -o "$(OUT)/start.o"
 
 c-link: c-objects macho-library
@@ -119,3 +123,55 @@ check-dynamic: dynamic-link
 	test "$$(awk '/^__/ {print $$3,$$5,$$6,$$8}' "$(OUT)/consumer-fixups.txt" | paste -sd,)" = \
 	    "0x100001000 bind 0x0 __exit,0x100001008 bind 0x0 ___error,0x100001010 bind 0x0 _write"
 	awk '/^__/ {exit 1}' "$(OUT)/dylib-fixups.txt"
+
+# These proofs use the same public filenames with different contents.
+ifneq ($(filter startup-link check-startup,$(MAKECMDGOALS)),)
+ifneq ($(filter dylib dynamic-link check-dynamic,$(MAKECMDGOALS)),)
+$(error Build the one- and two-library links separately with distinct OUT directories)
+endif
+endif
+
+reply_dylib := libanomalous_reply.dylib
+
+.PHONY: startup-link check-startup
+startup-link: consumer-object
+	$(clang_darwin) -DDARWIN_REPLY -Wa,-defsym,darwin_macho=1 -c x86_64.S -o "$(OUT)/errno.o"
+	$(clang_darwin) -DDARWIN_BINDINGS -Wa,-defsym,darwin_macho=1 -c x86_64.S -o "$(OUT)/calls.o"
+	$(clang_darwin) -DREPLY_INIT -c startup.S -o "$(OUT)/reply_init.o"
+	$(clang_darwin) -DBINDINGS_INIT -c startup.S -o "$(OUT)/bindings_init.o"
+	$(clang_darwin) -c startup.S -o "$(OUT)/startup.o"
+	$(dynamic_ld) -dylib -install_name @rpath/$(reply_dylib) \
+	    -exported_symbol ___error -exported_symbol _$(export_name) \
+	    -o "$(OUT)/$(reply_dylib)" "$(OUT)/errno.o" "$(OUT)/reply.o" "$(OUT)/reply_init.o"
+	$(dynamic_ld) -dylib -install_name @rpath/$(dylib_name) \
+	    -exported_symbol __exit -exported_symbol _write \
+	    -o "$(OUT)/$(dylib_name)" "$(OUT)/calls.o" "$(OUT)/bindings_init.o" "$(OUT)/$(reply_dylib)"
+	$(dynamic_ld) -pie -no_exported_symbols -e _exec_anomalous_darwin_start \
+	    -o "$(OUT)/consumer.macho" "$(OUT)/startup.o" "$(OUT)/consumer.o" "$(OUT)/$(dylib_name)" "$(OUT)/$(reply_dylib)"
+	$(call check_digest,9d569ce0db62b7d09eb59dfe0e535dd62522ae73a36be497102166deb8745202,$(OUT)/consumer.macho)
+	$(call check_digest,288691ab88d038f5ae2f319d445d894874e63e4fe6a91311225bdd07b5c2fe2e,$(OUT)/$(dylib_name))
+	$(call check_digest,f8534e61563c52db10e1bd27bf3f594cde5484a8021a4ac82f0fe38dca19122c,$(OUT)/$(reply_dylib))
+
+# Read the loader's view of the images, including the exported addresses
+# and the dylib selected by each bind. LLD encodes the inits as LE offsets.
+image_names = awk '$$1 == "name" {print $$2}' "$(OUT)/$(1).txt" | paste -sd,
+image_exports = awk '/^0x/ {print $$1,$$2}' "$(OUT)/$(1).txt" | paste -sd,
+image_binds = awk '/^__/ {print $$3,$$5,$$6,$$7,$$8}' "$(OUT)/$(1).txt" | paste -sd,
+
+check-startup: startup-link
+	set -e; for file in consumer.macho $(dylib_name) $(reply_dylib); do \
+	    "$(LLVM_BIN)/llvm-objdump" --macho --private-headers --dyld-info --exports-trie \
+	        "$(OUT)/$$file" > "$(OUT)/$$file.txt"; \
+	done
+	test "$$(awk '$$1 == "entryoff" {print $$2}' "$(OUT)/consumer.macho.txt")" = 1016
+	test "$$($(call image_names,consumer.macho))" = "/usr/lib/dyld,@rpath/$(dylib_name),@rpath/$(reply_dylib)"
+	test "$$($(call image_names,$(dylib_name)))" = "@rpath/$(dylib_name),@rpath/$(reply_dylib)"
+	test "$$($(call image_names,$(reply_dylib)))" = "@rpath/$(reply_dylib)"
+	test "$$($(call image_exports,$(dylib_name)))" = "0x00000378 _write,0x000003A7 __exit"
+	test "$$($(call image_exports,$(reply_dylib)))" = "0x00000350 _$(export_name),0x00000340 ___error"
+	test "$$($(call image_binds,consumer.macho))" = \
+	    "0x100001000 bind 0x0 libanomalous_darwin __exit,0x100001008 bind 0x0 libanomalous_reply ___error,0x100001010 bind 0x0 libanomalous_darwin _write"
+	test "$$($(call image_binds,$(dylib_name)))" = "0x1000 bind 0x0 libanomalous_reply _$(export_name)"
+	test "$$(awk '/^__/ {print $$1,$$2,$$3,$$5,$$6}' "$(OUT)/$(reply_dylib).txt")" = "__DATA_CONST __const 0x1000 rebase 0x3B0"
+	"$(LLVM_BIN)/llvm-objdump" -s --section=__init_offsets "$(OUT)/$(dylib_name)" "$(OUT)/$(reply_dylib)" > "$(OUT)/init-offsets.txt"
+	test "$$(awk '/^ [0-9a-f]/ {print $$1,$$2}' "$(OUT)/init-offsets.txt" | paste -sd,)" = "03ec bf030000,03ac 86030000"

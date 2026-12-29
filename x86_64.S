@@ -1,12 +1,14 @@
 // Apple x86-64 external spellings. Raw BSD replies use carry. No host calls.
-// Both links reserve the first thread's errno slot at initial RSP minus 16.
+// Each link reserves the first thread's errno slot at initial RSP minus 16.
 // The Mach-O object needs a local absolute value to avoid a dynamic fixup.
+// Only the two-library link builds the bindings and errno accessor separately.
 .ifdef darwin_macho
 .set exec_anomalous_darwin_errno_slot, 0x7ffeffeffff0
 .text
 .else
 .section .text.darwin_write,"ax",@progbits
 .endif
+#ifndef DARWIN_REPLY
 .globl _write
 .ifndef darwin_macho
 .type _write,@function
@@ -52,6 +54,8 @@ __exit:
 .size __exit, .-__exit
 .endif
 
+#endif
+#ifndef DARWIN_BINDINGS
 .ifndef darwin_macho
 .section .text.darwin_error,"ax",@progbits
 .endif
@@ -66,3 +70,4 @@ ___error:
 .size ___error, .-___error
 .section .note.GNU-stack,"",@progbits
 .endif
+#endif
