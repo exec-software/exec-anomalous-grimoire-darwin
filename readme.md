@@ -2,9 +2,10 @@
 
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
-An assembly caller and a freestanding C11 caller each use three functions
-in a static archive.
-Its only output is the ten bytes `anomalous\n` after a deliberate failure.
+The freestanding C11 client can link to a static archive or import three
+functions from a separate Mach-O dynamic library. An assembly client
+also exercises the static archive. Each program writes the ten bytes
+`anomalous\n` after a deliberate failure.
 
 | C interface | External symbol | Behavior exercised by the caller |
 | --- | --- | --- |
@@ -22,18 +23,19 @@ dispatches those traps to a separate Ny service.
 
 The caller reserves the top 32 bytes of its private, zeroed stack.
 The link assigns the word 16 bytes below the initial stack pointer to
-errno. This arrangement supports one thread in one fixed image. The
-fixture checks an adjacent guard word and traps on a wrong result.
-Thread-local storage, dynamic linking, general file descriptors,
-Objective-C, Swift and application frameworks remain outside this release.
+errno. This arrangement supports one thread at a fixed stack address.
+The guest checks an adjacent guard word. A failed C check returns to
+a trap in the entry routine. Thread-local storage, general dynamic
+loading, arbitrary file descriptors, Objective-C, Swift and application
+frameworks remain outside this release.
 
 ## Build and verify
 
 Use x86-64 Linux, GNU Make, GNU binutils, coreutils and the NIL tools.
 Use the Anomalous vessel SDK's `nilcompiler` and an LLVM-enabled
-[`nilassembler` with freestanding exports](https://github.com/exec-software/exec-nilf/blob/4be8eb5e6a2621c97211e92e3691c37daef4379a/docs/design/NIL-0236-freestanding-export.md).
+[`nilassembler` with freestanding exports](https://github.com/exec-software/exec-nilf/blob/8ca1ef5d4fd177c39d0cf52c877ba5c23417c47b/docs/design/NIL-0237-darwin-freestanding-export.md).
 Build the assembler from NIL Framework revision
-`4be8eb5e6a2621c97211e92e3691c37daef4379a` with its pinned compiler
+`8ca1ef5d4fd177c39d0cf52c877ba5c23417c47b` with its pinned compiler
 backend and LLVM 18.1.3. Set the tools by absolute path
 or place both commands on PATH.
 
@@ -61,7 +63,7 @@ from the parent root.
 The opt-in Mach-O build uses the same Ny function and instruction bodies
 as the ELF archive above. NIL emits a Darwin object with the target's
 external symbol prefix. The Mach-O bindings name the fixed stack word
-locally, so the link needs no runtime relocation. `c_start.S` reserves
+locally, so errno needs no runtime relocation. `c_start.S` reserves
 the stack space, sets a guard and calls the Dimension kit's C11 consumer.
 A returning consumer indicates failure.
 
@@ -84,6 +86,40 @@ imports in the client and no unresolved imports in the result.
 addresses of its two resolved sections and supplies its own static
 thread header. Use `./djinn run -- darwin-c-smoke` in the matching
 parent checkout to run that image. No dynamic loader runs in the guest.
+
+## Dynamic library and C consumer
+
+Use the same tools and kit as the static C build. To produce the
+library on its own, run `make dylib` with the NIL tools selected as
+above. To build and verify both files together, run
+
+```sh
+export ANOMALOUS_DARWIN_DIMENSION=/absolute/path/to/exec-anomalous-dimension
+make check-dynamic OUT=target/dynamic NILCOMPILER=/path/to/nilcompiler NILASSEMBLER=/path/to/nilassembler
+```
+
+The build uses the same C, entry, assembly and Ny objects for both
+links. For the dynamic pair, LLD targets macOS 12 with chained fixups.
+The executable is position independent. Its preferred base is
+`0x100000000`. The test uses that base and a separately placed library.
+
+| File | Link contract |
+| --- | --- |
+| `consumer.macho` | `LC_MAIN` entry offset 960, one `LC_LOAD_DYLIB`, three non-lazy binds in `__DATA_CONST,__got`. |
+| `libanomalous_darwin.dylib` | Install name `@rpath/libanomalous_darwin.dylib`, three public symbols, no imports or pointer fixups. The Ny function is private. |
+
+`make dynamic-link` pins the complete files, including their load commands
+and link metadata. `make check-dynamic` also checks both sides of the
+symbol boundary, install name, entry offset and the three bind locations
+using LLVM tools. The two files are separate inputs to Anomalous. The
+executable still needs the loader to resolve its imports. Neither the
+install name nor the `/usr/lib/dyld` command authorizes a host file lookup.
+
+With the matching Anomalous checkout and its pinned guest SDK, export
+`ANOMALOUS_DARWIN_NILASSEMBLER` and `ANOMALOUS_DARWIN_DIMENSION` as for
+the static C image. Run `./djinn run -- darwin-dynamic-smoke` from that
+checkout to exercise the guest. The proof covers only this paired client
+and library.
 
 ## Interface references
 
