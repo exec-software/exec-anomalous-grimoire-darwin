@@ -4,7 +4,7 @@ This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
 Freestanding C11 clients can link to an archive or use Mach-O dynamic
 libraries. A [returning C main](#link-a-returning-c-main) can write to
-stdout and leave process exit to the runtime.
+stdout up to eight times and leave process exit to the runtime.
 
 The original C client and the assembly test write
 `anomalous\n` after a deliberate failure. A second C client writes
@@ -197,12 +197,18 @@ The C object must define only `main` externally. It imports `write`
 and may also import `__error`. The shim supplies the reference to
 `_exit`. Both library files are identical to the discovery providers.
 
-The matching Anomalous discovery guest accepts one successful write
-to descriptor 1, followed by a zero return from `main`. Use one static
-constant array in `__TEXT,__const`, with 1 to 256 output bytes and a
-trailing NUL. Exclude that terminator from the count. The guest checks
-the buffer, count and exit status at execution time. This interface
-does not supply arguments, environment variables or an exit-handler list.
+The matching Anomalous discovery guest accepts one to eight successful
+writes to descriptor 1 and a zero return from `main`. Use one static
+constant array in `__TEXT,__const` with 1 to 256 payload bytes and a
+trailing NUL. Start at the first byte and write nonempty, contiguous
+slices in order. Exclude the terminator. After the last payload byte
+you can return or start again at byte zero. Finish on a complete payload
+and keep the combined output within 256 bytes.
+
+The guest checks each buffer and count at execution time. A short
+sequence that ends partway through the array fails, as do gaps,
+overlapping slices and a ninth write. This entry point supplies no
+arguments, environment variables or exit handlers.
 
 Save this example as `main.c` in your working directory.
 
@@ -229,10 +235,31 @@ make -C "$DARWIN_RUNTIME" link-main CLIENT_OBJECT="$PWD/main.o" OUT="$PWD/main-b
 
 From the matching Anomalous root, run
 `./djinn run -- darwin-discovery-run /absolute/path/to/main-build/consumer.macho`.
-The example writes 15 bytes including the newline. The standalone
-`make check-main OUT=target/main` test needs no Dimension checkout.
-It checks the shim digest, both dependency graphs, the entry offsets
-and bind locations, and refusal of a missing main or a direct exit import.
+The example writes 15 bytes including the newline.
+
+### Split and repeat one message
+
+The [four-write client](test_writes.c) prints `split and repeat` twice,
+each time followed by a newline. It writes six bytes and then eleven
+bytes per line, checking both the return value and errno after each
+call. The second line starts at the same address as the first.
+
+With the tools above, build the standalone tests from this repository.
+They need no Dimension checkout. Run the resulting program from the
+matching Anomalous checkout with the repeated-write guest support.
+
+```sh
+make check-main OUT=target/main
+program="$PWD/target/main/writes/consumer.macho"
+cd "$ANOMALOUS_ROOT"
+./djinn run -- darwin-discovery-run "$program"
+```
+
+Expect four successful replies, 34 output bytes and one zero exit.
+`check-main` verifies the shim digest, both dependency graphs, the entry
+offsets and bind locations. It also pins the four-write executable,
+compares both providers against the single-write client with the same
+imports, and rejects a missing main or a direct exit import.
 
 ## Link a separate C object
 
