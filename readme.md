@@ -3,7 +3,10 @@
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
 Freestanding C11 clients can link to an archive or use Mach-O dynamic
-libraries. The original C client and the assembly test write
+libraries. A [returning C main](#link-a-returning-c-main) can write to
+stdout and leave process exit to the runtime.
+
+The original C client and the assembly test write
 `anomalous\n` after a deliberate failure. A second C client writes
 `relocated\n` with only one direct dependency. The loader must discover
 the second library through the first. Developers can also
@@ -11,9 +14,9 @@ the second library through the first. Developers can also
 
 | C interface | External symbol | Behavior exercised by the caller |
 | --- | --- | --- |
-| `write` | `_write` | Descriptor -1 returns -1 and sets errno to EBADF (9). Descriptor 1 returns 10 and leaves errno at 9. |
-| `__error` | `___error` | Returns the same pointer to a four-byte errno slot before and after both writes. |
-| `_exit` | `__exit` | Requests exit with status zero. A return stops the test. |
+| `write` | `_write` | Descriptor -1 returns -1 and sets errno to EBADF (9). A successful write to descriptor 1 returns the accepted byte count and preserves errno. |
+| `__error` | `___error` | Returns the address of the single thread’s four-byte errno slot. |
+| `_exit` | `__exit` | The runtime passes the return value of main to the exit binding. The guest requires status zero. |
 
 ## Boundary
 
@@ -26,8 +29,9 @@ dispatches those traps to a separate Ny service.
 The caller reserves the top 32 bytes of its private, zeroed stack.
 The link assigns the word 16 bytes below the initial stack pointer to
 errno. This arrangement supports one thread at a fixed stack address.
-The guest checks an adjacent guard word. A failed C check returns to
-a trap in the entry routine. Thread-local storage, general dynamic
+The guest checks an adjacent guard word. A returning `darwin_consumer`
+traps. The `main` entry routine forwards the result to `_exit`.
+Thread-local storage, general dynamic
 loading, arbitrary file descriptors, Objective-C, Swift and application
 frameworks remain outside this release.
 
@@ -182,6 +186,54 @@ It checks the two signed results and leaves errno verification to the
 guest. Run `./djinn run -- darwin-discovery-smoke` in the matching
 Anomalous checkout to test both programs at different placements.
 
+## Link a returning C main
+
+Use `link-main` for a freestanding `int main(void)`. The x86-64 entry
+shim initializes reply and bindings, checks the marker, clears R12 and
+R13, then calls `main`. When C returns, the shim passes the 32-bit
+result from EAX to `_exit` in EDI. A return from `_exit` traps.
+
+The C object must define only `main` externally. It imports `write`
+and may also import `__error`. The shim supplies the reference to
+`_exit`. Both library files are identical to the discovery providers.
+
+The matching Anomalous discovery guest accepts one successful write
+to descriptor 1, followed by a zero return from `main`. Use one static
+constant array in `__TEXT,__const`, with 1 to 256 output bytes and a
+trailing NUL. Exclude that terminator from the count. The guest checks
+the buffer, count and exit status at execution time. This interface
+does not supply arguments, environment variables or an exit-handler list.
+
+Save this example as `main.c` in your working directory.
+
+```c
+#include <interop/darwin/open.h>
+
+int main(void) {
+    static const char text[] = "Hello, Darwin!\n";
+    return write(1, text, sizeof text - 1) == (long)(sizeof text - 1) ? 0 : 1;
+}
+```
+
+Set `DARWIN_RUNTIME` to this source tree and select the tools and
+Dimension kit as above. The object can be compiled independently.
+
+```sh
+export LLVM_BIN=/usr/lib/llvm-18/bin
+"$LLVM_BIN/clang" --target=x86_64-apple-macos11 -ffreestanding -nostdinc \
+    -I"$ANOMALOUS_DARWIN_DIMENSION/code" -fno-stack-protector \
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -mno-red-zone \
+    -Os -fno-omit-frame-pointer -std=c11 -Wall -Wextra -Werror -c main.c -o main.o
+make -C "$DARWIN_RUNTIME" link-main CLIENT_OBJECT="$PWD/main.o" OUT="$PWD/main-build"
+```
+
+From the matching Anomalous root, run
+`./djinn run -- darwin-discovery-run /absolute/path/to/main-build/consumer.macho`.
+The example writes 15 bytes including the newline. The standalone
+`make check-main OUT=target/main` test needs no Dimension checkout.
+It checks the shim digest, both dependency graphs, the entry offsets
+and bind locations, and refusal of a missing main or a direct exit import.
+
 ## Link a separate C object
 
 The `link-client` target accepts an independently compiled x86-64
@@ -192,7 +244,7 @@ The producer verifies both runtime libraries without pinning a client
 digest. The guest separately validates the Mach-O layout and startup
 contract. A successful link alone does not imply guest compatibility.
 
-The current guest test expects one failed write on descriptor -1,
+The `darwin_consumer` guest test expects one failed write on descriptor -1,
 a retry on descriptor 1 using the same ten-byte static buffer, and
 `_exit(0)`. Save this example as `client.c` in your working directory.
 

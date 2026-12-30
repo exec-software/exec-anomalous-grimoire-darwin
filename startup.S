@@ -63,7 +63,14 @@ _exec_anomalous_darwin_start:
     jne Lfailed
     xorl %r12d, %r12d
     xorl %r13d, %r13d
+#ifdef DARWIN_MAIN
+    // int main(void) returns its status in EAX. The shim owns _exit.
+    callq _main
+    movl %eax, %edi
+    callq __exit
+#else
     callq _darwin_consumer
+#endif
 Lfailed:
     ud2
 #endif

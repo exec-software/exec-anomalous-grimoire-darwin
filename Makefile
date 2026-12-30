@@ -137,7 +137,8 @@ check-dynamic: dynamic-link
 # These proofs use the same public filenames with different contents.
 startup_goals := startup-link check-startup
 discovery_goals := discovery-object discovery-link check-discovery
-ifneq ($(filter startup-libraries check-providers link-client $(startup_goals) $(discovery_goals),$(MAKECMDGOALS)),)
+external_goals := link-client link-main
+ifneq ($(filter startup-libraries check-providers $(external_goals) $(startup_goals) $(discovery_goals),$(MAKECMDGOALS)),)
 ifneq ($(filter dylib dynamic-link check-dynamic,$(MAKECMDGOALS)),)
 $(error Build the one- and two-library links separately with distinct OUT directories)
 endif
@@ -148,15 +149,15 @@ ifneq ($(filter consumer-object c-objects c-link check-c $(startup_goals),$(MAKE
 $(error Build the two C clients separately with distinct OUT directories)
 endif
 endif
-ifneq ($(filter link-client,$(MAKECMDGOALS)),)
-ifneq ($(filter $(startup_goals) $(discovery_goals),$(MAKECMDGOALS)),)
+ifneq ($(filter $(external_goals),$(MAKECMDGOALS)),)
+ifneq ($(words $(filter $(external_goals) $(startup_goals) $(discovery_goals),$(MAKECMDGOALS))),1)
 $(error Link an external client separately with a distinct OUT directory)
 endif
 endif
 
 reply_dylib := libanomalous_reply.dylib
 
-.PHONY: startup-libraries check-providers startup-link check-startup discovery-link check-discovery link-client
+.PHONY: startup-libraries check-providers startup-link check-startup discovery-link check-discovery $(external_goals)
 startup-libraries: macho-reply
 	$(clang_darwin) -DDARWIN_REPLY -Wa,-defsym,darwin_macho=1 -c x86_64.S -o "$(OUT)/errno.o"
 	$(clang_darwin) -DDARWIN_BINDINGS -Wa,-defsym,darwin_macho=1 -c x86_64.S -o "$(OUT)/calls.o"
@@ -186,15 +187,66 @@ discovery-link: discovery-object startup-libraries
 
 # Link a separately compiled C object without a kit checkout. Drop the
 # direct load of reply unless the client itself imports ___error.
-link-client: startup-libraries
+link_external = $(dynamic_ld) -pie -no_exported_symbols -dead_strip_dylibs -e _exec_anomalous_darwin_start \
+    -o "$(OUT)/consumer.macho" "$(OUT)/$(1)" "$(CLIENT_OBJECT)" "$(OUT)/$(dylib_name)" "$(OUT)/$(reply_dylib)"
+
+.PHONY: client-imports check-main
+client-imports: startup-libraries
 	@test -f "$(CLIENT_OBJECT)" || { echo "Set CLIENT_OBJECT to a Darwin C object" >&2; exit 1; }
 	"$(LLVM_BIN)/llvm-nm" -j -u "$(CLIENT_OBJECT)" > "$(OUT)/client-imports.txt"
+
+link-client: client-imports
 	@case "$$(LC_ALL=C sort "$(OUT)/client-imports.txt" | paste -sd,)" in \
 	    __exit,_write|___error,__exit,_write) ;; \
 	    *) echo "Expected write, _exit and optionally __error" >&2; exit 1 ;; \
 	esac
-	$(dynamic_ld) -pie -no_exported_symbols -dead_strip_dylibs -e _exec_anomalous_darwin_start \
-	    -o "$(OUT)/consumer.macho" "$(OUT)/startup.o" "$(CLIENT_OBJECT)" "$(OUT)/$(dylib_name)" "$(OUT)/$(reply_dylib)"
+	$(call link_external,startup.o)
+
+# The entry shim alone imports __exit. The client returns an int to it.
+link-main: client-imports
+	"$(LLVM_BIN)/llvm-nm" -g --defined-only -P "$(CLIENT_OBJECT)" > "$(OUT)/client-definitions.txt"
+	@test "$$(awk '{print $$1,$$2}' "$(OUT)/client-definitions.txt")" = "_main T" || \
+	    { echo "Expected main as the only external definition" >&2; exit 1; }
+	@case "$$(LC_ALL=C sort "$(OUT)/client-imports.txt" | paste -sd,)" in \
+	    _write|___error,_write) ;; \
+	    *) echo "Expected write and optionally __error. The main shim supplies _exit." >&2; exit 1 ;; \
+	esac
+	$(clang_darwin) -DDARWIN_MAIN -c startup.S -o "$(OUT)/startup-main.o"
+	$(call check_digest,b80245a790bb352be8a98916af4754dd93ef76a849c87edf3e9f0d92b6ae92d5,$(OUT)/startup-main.o)
+	$(call link_external,startup-main.o)
+
+# Link both client shapes without SDK headers. Reading the errno cell
+# adds a direct dependency on reply.
+main_test_cc = $(clang_darwin) -ffreestanding -nostdinc -fno-stack-protector -fno-unwind-tables \
+    -fno-asynchronous-unwind-tables -mno-red-zone -Os -fno-omit-frame-pointer -std=c11 -Wall -Wextra -Werror
+
+# Require the intended refusal. A failed compiler or missing tool cannot pass.
+define reject_main
+	$(main_test_cc) $(1) -c test_main.c -o "$(OUT)/rejected.o"
+	@if $(MAKE) link-main CLIENT_OBJECT="$(OUT)/rejected.o" OUT="$(OUT)/rejected" > "$(OUT)/rejected.log" 2>&1; then \
+	    echo "Unexpectedly linked $(1)" >&2; exit 1; \
+	fi
+	grep -Fxq "$(2)" "$(OUT)/rejected.log"
+endef
+
+check-main:
+	mkdir -p "$(OUT)"
+	$(main_test_cc) -c test_main.c -o "$(OUT)/main.o"
+	$(MAKE) link-main CLIENT_OBJECT="$(OUT)/main.o" OUT="$(OUT)/transitive"
+	$(call inspect_image,transitive/consumer.macho)
+	test "$$(awk '$$1 == "entryoff" {print $$2}' "$(OUT)/transitive/consumer.macho.txt")" = 960
+	test "$$($(call image_names,transitive/consumer.macho))" = "/usr/lib/dyld,@rpath/$(dylib_name)"
+	test "$$($(call image_binds,transitive/consumer.macho))" = \
+	    "0x100001000 bind 0x0 libanomalous_darwin __exit,0x100001008 bind 0x0 libanomalous_darwin _write"
+	$(main_test_cc) -DCHECK_ERRNO -c test_main.c -o "$(OUT)/main-errno.o"
+	$(MAKE) link-main CLIENT_OBJECT="$(OUT)/main-errno.o" OUT="$(OUT)/direct"
+	$(call inspect_image,direct/consumer.macho)
+	test "$$(awk '$$1 == "entryoff" {print $$2}' "$(OUT)/direct/consumer.macho.txt")" = 1016
+	test "$$($(call image_names,direct/consumer.macho))" = "/usr/lib/dyld,@rpath/$(dylib_name),@rpath/$(reply_dylib)"
+	test "$$($(call image_binds,direct/consumer.macho))" = \
+	    "0x100001000 bind 0x0 libanomalous_darwin __exit,0x100001008 bind 0x0 libanomalous_reply ___error,0x100001010 bind 0x0 libanomalous_darwin _write"
+	$(call reject_main,-Dmain=other_entry,Expected main as the only external definition)
+	$(call reject_main,-DCALL_EXIT,Expected write and optionally __error. The main shim supplies _exit.)
 
 # Read the loader's view of the images, including the exported addresses
 # and the dylib selected by each bind. LLD encodes the inits as LE offsets.
