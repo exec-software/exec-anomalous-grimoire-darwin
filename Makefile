@@ -245,6 +245,15 @@ check-main:
 	test "$$($(call image_names,direct/consumer.macho))" = "/usr/lib/dyld,@rpath/$(dylib_name),@rpath/$(reply_dylib)"
 	test "$$($(call image_binds,direct/consumer.macho))" = \
 	    "0x100001000 bind 0x0 libanomalous_darwin __exit,0x100001008 bind 0x0 libanomalous_reply ___error,0x100001010 bind 0x0 libanomalous_darwin _write"
+	$(main_test_cc) -c test_writes.c -o "$(OUT)/writes.o"
+	$(MAKE) link-main CLIENT_OBJECT="$(OUT)/writes.o" OUT="$(OUT)/writes"
+	$(call check_digest,d3ebbc3d366d0af676a109cceae662c1bd3275755d098385e9c65d1be7d6dd15,$(OUT)/writes/consumer.macho)
+	$(call inspect_image,writes/consumer.macho)
+	test "$$(awk '$$1 == "entryoff" {print $$2}' "$(OUT)/writes/consumer.macho.txt")" = 1016
+	test "$$($(call image_names,writes/consumer.macho))" = "$$($(call image_names,direct/consumer.macho))"
+	test "$$($(call image_binds,writes/consumer.macho))" = "$$($(call image_binds,direct/consumer.macho))"
+	cmp "$(OUT)/writes/$(dylib_name)" "$(OUT)/direct/$(dylib_name)"
+	cmp "$(OUT)/writes/$(reply_dylib)" "$(OUT)/direct/$(reply_dylib)"
 	$(call reject_main,-Dmain=other_entry,Expected main as the only external definition)
 	$(call reject_main,-DCALL_EXIT,Expected write and optionally __error. The main shim supplies _exit.)
 
