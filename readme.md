@@ -3,8 +3,9 @@
 This pre-alpha dimension implements a small part of the x86-64 Darwin C
 interface for [Anomalous](https://github.com/exec-software/exec-anomalous).
 Freestanding C11 clients can link to an archive or use Mach-O dynamic
-libraries. A [returning C main](#link-a-returning-c-main) can write to
-stdout up to eight times and leave process exit to the runtime.
+libraries. A [returning C main](#link-a-returning-c-main) can receive
+[arguments and an environment](#pass-arguments-and-an-environment),
+write to stdout up to eight times and leave process exit to the runtime.
 
 The original C client and the assembly test write
 `anomalous\n` after a deliberate failure. A second C client writes
@@ -188,9 +189,10 @@ Anomalous checkout to test both programs at different placements.
 
 ## Link a returning C main
 
-Use `link-main` for a freestanding `int main(void)`. The x86-64 entry
-shim initializes reply and bindings, checks the marker, clears R12 and
-R13, then calls `main`. When C returns, the shim passes the 32-bit
+Use `link-main` for a freestanding `int main(void)` or
+`int main(int argc, char **argv, char **envp)`. The x86-64 entry shim
+initializes reply and bindings, checks the marker, clears R12 and R13,
+then calls `main`. When C returns, the shim passes the 32-bit
 result from EAX to `_exit` in EDI. A return from `_exit` traps.
 
 The C object must define only `main` externally. It imports `write`
@@ -207,8 +209,8 @@ and keep the combined output within 256 bytes.
 
 The guest checks each buffer and count at execution time. A short
 sequence that ends partway through the array fails, as do gaps,
-overlapping slices and a ninth write. This entry point supplies no
-arguments, environment variables or exit handlers.
+overlapping slices and a ninth write. The runtime supplies no exit
+handlers.
 
 Save this example as `main.c` in your working directory.
 
@@ -236,6 +238,40 @@ make -C "$DARWIN_RUNTIME" link-main CLIENT_OBJECT="$PWD/main.o" OUT="$PWD/main-b
 From the matching Anomalous root, run
 `./djinn run -- darwin-discovery-run /absolute/path/to/main-build/consumer.macho`.
 The example writes 15 bytes including the newline.
+
+### Pass arguments and an environment
+
+With a matching Anomalous checkout, launch a three-argument `main`
+using `./djinn run -- darwin-process-run PROGRAM INPUT`. The launcher
+supplies `argc` in EDI, `argv` in RSI and `envp` in RDX. Each vector ends
+with a null pointer. The guest receives only the supplied strings.
+The earlier `darwin-discovery-run` command remains for `main(void)`.
+
+For example, the following input supplies three arguments and two
+environment entries. The second argument and the value of `EMPTY`
+are empty. Spaces remain part of the third argument.
+
+```text
+arg=example
+arg=
+arg=two words
+env=NAME=Darwin
+env=EMPTY=
+```
+
+Use one to eight argument lines with a nonempty first argument, then
+zero to eight environment lines. Names must be unique and match
+`[A-Za-z_][A-Za-z0-9_]*`. Use printable ASCII and end every line with
+LF, including the last. The file can contain up to 512 bytes. For
+offline verification, supply the original inputs to
+`./djinn run -- verify-darwin-process-log PROGRAM INPUT LOG`.
+
+The [private startup convention](docs/adr/0001-preserve-main-arguments.md)
+requires both initializers to preserve the three registers. Run
+`make check-main OUT=target/main` on x86-64 Linux to test the linked
+shim and both initializers with an empty and a populated environment.
+The harness supplies its own callee and exit code so it can run
+without the guest.
 
 ### Split and repeat one message
 

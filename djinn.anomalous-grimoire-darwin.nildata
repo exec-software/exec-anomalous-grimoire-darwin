@@ -2,7 +2,7 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "anomalous-grimoire-darwin"
-  version is "v1-rc.8"
+  version is "v1-rc.9"
   build is an object
     driver is "project-unit"
     licenseFile is "license"
@@ -11,12 +11,14 @@ object
       item is "Makefile"
       item is "c_start.S"
       item is "caller.S"
+      item is "docs/adr/0001-preserve-main-arguments.md"
       item is "fixture.ld"
       item is "readme.md"
       item is "reply.ny"
       item is "startup.S"
       item is "test_main.c"
       item is "test_reply.S"
+      item is "test_startup.S"
       item is "test_writes.c"
       item is "x86_64.S"
     end array
