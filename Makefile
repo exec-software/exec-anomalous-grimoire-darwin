@@ -233,6 +233,11 @@ check-main:
 	mkdir -p "$(OUT)"
 	$(main_test_cc) -c test_main.c -o "$(OUT)/main.o"
 	$(MAKE) link-main CLIENT_OBJECT="$(OUT)/main.o" OUT="$(OUT)/transitive"
+	$(call check_digest,db35ef11a8d68f2fa0ab8e72883e3b1dea4bd3600bcffc34ee8226492ac3a934,$(OUT)/transitive/consumer.macho)
+	(cd "$(OUT)/transitive" && $(AS) --64 -o ../test_startup.o) < test_startup.S
+	$(LD) -static -nostdlib -o "$(OUT)/test_startup" "$(OUT)/test_startup.o"
+	env -i "$(OUT)/test_startup"
+	env -i NAME=Darwin EMPTY= "$(OUT)/test_startup" "" "two words"
 	$(call inspect_image,transitive/consumer.macho)
 	test "$$(awk '$$1 == "entryoff" {print $$2}' "$(OUT)/transitive/consumer.macho.txt")" = 960
 	test "$$($(call image_names,transitive/consumer.macho))" = "/usr/lib/dyld,@rpath/$(dylib_name)"

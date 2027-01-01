@@ -1,5 +1,7 @@
 // The kernel supplies the two initializer addresses in dependency order.
 // Each initializer runs with a return address below the shim's 32 bytes.
+// Private contract for these two initializers only. Keep RDI, RSI and RDX
+// live for the call to main, even though C normally allows clobbering them.
 #define REPLY_READY 0x7265706c79000001
 #define BOTH_READY  0x626f756e64000002
 
@@ -64,7 +66,8 @@ _exec_anomalous_darwin_start:
     xorl %r12d, %r12d
     xorl %r13d, %r13d
 #ifdef DARWIN_MAIN
-    // int main(void) returns its status in EAX. The shim owns _exit.
+    // The process launch supplies argc, argv and envp in EDI, RSI and RDX.
+    // main(void) ignores them. Both forms return status in EAX.
     callq _main
     movl %eax, %edi
     callq __exit
